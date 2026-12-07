@@ -1,13 +1,15 @@
 import { ref, computed } from 'vue'
-import { supabase } from './supabase'
 import type { User } from './types'
 
 const STORAGE_KEY = 'siri_admin_session'
 const SESSION_TTL_HOURS = 8
+const API_URL = (import.meta.env.VITE_API_URL || 'https://api.ifleon.com').replace(/\/+$/, '')
 
 interface Session {
   user: User
   expiresAt: number
+  /** siri-api access token (for moving the data pages onto siri-api next) */
+  token?: string
 }
 
 const session = ref<Session | null>(loadSession())
@@ -39,27 +41,34 @@ export function useAuth() {
     () => session.value?.user.role?.toLowerCase() === 'super_admin'
   )
 
+  // The password is checked by siri-api; it never comes to the browser.
   async function login(email: string, password: string): Promise<User> {
-    const { data, error } = await supabase
-      .from('users')
-      .select('id, name, email, role, status, password')
-      .ilike('email', email.trim())
-      .limit(1)
-      .maybeSingle()
-
-    if (error) throw new Error(error.message)
-    if (!data) throw new Error('Invalid email or password')
+    let res: Response
+    try {
+      res = await fetch(`${API_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      })
+    } catch {
+      throw new Error('Could not reach the server. Check the internet and try again.')
+    }
+    if (res.status === 401 || res.status === 400) {
+      throw new Error('Invalid email or password')
+    }
+    const body = await res.json().catch(() => null)
+    if (!res.ok || !body?.user || !body?.access_token) {
+      throw new Error('Sign-in failed. Please try again.')
+    }
+    const data = body.user as User
+    const role = String(body.user_role ?? data.role ?? '')
 
     const status = (data.status ?? '').toLowerCase()
     if (status && status !== 'active') {
       throw new Error('Account is not active. Contact your administrator.')
     }
 
-    if (!data.password || data.password !== password) {
-      throw new Error('Invalid email or password')
-    }
-
-    if ((data.role ?? '').toLowerCase() !== 'super_admin') {
+    if (role.toLowerCase() !== 'super_admin') {
       throw new Error('Only super_admin accounts can sign in here.')
     }
 
@@ -67,11 +76,12 @@ export function useAuth() {
       id: data.id,
       name: data.name,
       email: data.email,
-      role: data.role,
+      role: role || data.role,
       status: data.status,
     }
     const s: Session = {
       user: u,
+      token: body.access_token,
       expiresAt: Date.now() + SESSION_TTL_HOURS * 60 * 60 * 1000,
     }
     session.value = s
