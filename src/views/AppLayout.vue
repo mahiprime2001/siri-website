@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
-import { CalendarCheck, LogOut, Receipt } from 'lucide-vue-next'
+import { CalendarCheck, ChartColumn, House, LogOut, Receipt } from 'lucide-vue-next'
 import { useAuth } from '../lib/auth'
 
 const { user, logout } = useAuth()
 const router = useRouter()
 
 const nav = [
+  { name: 'today', label: 'Today', icon: House },
   { name: 'bills', label: 'Bills', icon: Receipt },
   { name: 'attendance', label: 'Attendance', icon: CalendarCheck },
+  { name: 'analytics', label: 'Analytics', icon: ChartColumn },
 ]
 
 function handleLogout() {
@@ -74,7 +76,7 @@ function handleLogout() {
       <router-view />
     </main>
 
-    <!-- mobile bottom tab bar — 2 destinations, thumb-reachable, always visible -->
+    <!-- mobile bottom tab bar — the main destinations, thumb-reachable, always visible -->
     <nav class="tabbar">
       <router-link
         v-for="item in nav"

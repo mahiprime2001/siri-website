@@ -13,11 +13,21 @@ const routes = [
     component: () => import('../views/AppLayout.vue'),
     meta: { requiresAuth: true },
     children: [
-      { path: '', redirect: { name: 'bills' } },
+      { path: '', redirect: { name: 'today' } },
+      {
+        path: 'today',
+        name: 'today',
+        component: () => import('../views/Today.vue'),
+      },
       {
         path: 'bills',
         name: 'bills',
         component: () => import('../views/Bills.vue'),
+      },
+      {
+        path: 'analytics',
+        name: 'analytics',
+        component: () => import('../views/Analytics.vue'),
       },
       {
         path: 'attendance',
@@ -26,7 +36,7 @@ const routes = [
       },
     ],
   },
-  { path: '/:pathMatch(.*)*', redirect: { name: 'bills' } },
+  { path: '/:pathMatch(.*)*', redirect: { name: 'today' } },
 ]
 
 const router = createRouter({
@@ -40,7 +50,7 @@ router.beforeEach((to) => {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
   if (to.name === 'login' && isAuthenticated.value && isAdmin.value) {
-    return { name: 'bills' }
+    return { name: 'today' }
   }
 })
 

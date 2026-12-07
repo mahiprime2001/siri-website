@@ -3,7 +3,7 @@ import type { User } from './types'
 
 const STORAGE_KEY = 'siri_admin_session'
 const SESSION_TTL_HOURS = 8
-const API_URL = (import.meta.env.VITE_API_URL || 'https://api.ifleon.com').replace(/\/+$/, '')
+export const API_URL = (import.meta.env.VITE_API_URL || 'https://api.ifleon.com').replace(/\/+$/, '')
 
 interface Session {
   user: User
@@ -32,6 +32,24 @@ function loadSession(): Session | null {
 function persistSession(s: Session | null) {
   if (s) localStorage.setItem(STORAGE_KEY, JSON.stringify(s))
   else localStorage.removeItem(STORAGE_KEY)
+}
+
+/** The siri-api token of the signed-in person, if any. */
+export function authToken(): string | null {
+  return session.value?.token ?? null
+}
+
+/** siri-api hands out a fresh token near expiry (X-Access-Token); keep it. */
+export function replaceToken(token: string) {
+  if (!session.value) return
+  session.value = { ...session.value, token }
+  persistSession(session.value)
+}
+
+/** The token was refused (expired, or signed in before tokens were kept): sign out. */
+export function signOut() {
+  session.value = null
+  persistSession(null)
 }
 
 export function useAuth() {
@@ -90,8 +108,7 @@ export function useAuth() {
   }
 
   function logout() {
-    session.value = null
-    persistSession(null)
+    signOut()
   }
 
   return { user, isAuthenticated, isAdmin, login, logout }

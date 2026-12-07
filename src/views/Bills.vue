@@ -1,762 +1,438 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { animate } from 'animejs'
-import {
-  Search,
-  Calendar,
-  ChevronDown,
-  ChevronRight,
-  Store as StoreIcon,
-  Receipt,
-  CreditCard,
-  User as UserIcon,
-  Phone,
-  Mail,
-  RefreshCw,
-  Inbox,
-  AlertCircle,
-} from 'lucide-vue-next'
-import { supabase } from '../lib/supabase'
-import { fmtDate, fmtMoney, fmtDateInput } from '../lib/format'
-import type { Bill, BillItem, Store } from '../lib/types'
+import { format } from 'date-fns'
+import { AlertCircle, ChevronDown, RefreshCw, Search, X } from 'lucide-vue-next'
+import FilterBar from '../components/FilterBar.vue'
+import { apiGet } from '../lib/api'
+import { fmtWhen, rupees, shopName } from '../lib/format'
 
-const PAGE_SIZE = 25
+interface BillRow {
+  id: string
+  store_id: string
+  store_name: string
+  at: string
+  total: number
+  subtotal: number
+  discount: number
+  payment: string
+  status: string
+  cancelled: boolean
+  customer: { name: string; phone: string }
+  cashier: string
+}
+interface BillsPage {
+  total_count: number
+  page: number
+  size: number
+  summary: { bills: number; cancelled: number; sales: number; discount: number }
+  bills: BillRow[]
+}
+interface BillDetail {
+  id: string
+  subtotal: number
+  discount: number
+  discount_pct: number
+  total: number
+  cashier: string
+  items: { name: string; barcode: string; qty: number; price: number; total: number }[]
+}
 
-const stores = ref<Store[]>([])
-const loadingStores = ref(false)
-const storesError = ref<string | null>(null)
-
-const selectedStoreId = ref<string>('')
+const SIZE = 30
+const today = format(new Date(), 'yyyy-MM-dd')
+const from = ref(today)
+const to = ref(today)
+const store = ref('')
 const search = ref('')
-const dateFrom = ref('')
-const dateTo = ref('')
+const query = ref('')
 
-const bills = ref<Bill[]>([])
+const rows = ref<BillRow[]>([])
+const summary = ref<BillsPage['summary'] | null>(null)
 const totalCount = ref(0)
-const loadingBills = ref(false)
-const billsError = ref<string | null>(null)
 const page = ref(1)
+const loading = ref(false)
+const error = ref<string | null>(null)
 
-const expanded = ref<Record<string, boolean>>({})
-const itemsByBill = ref<Record<string, BillItem[]>>({})
-const loadingItems = ref<Record<string, boolean>>({})
+const open = ref<Record<string, boolean>>({})
+const details = ref<Record<string, BillDetail | 'loading' | 'failed'>>({})
 
-const todayTotal = ref(0)
-const todayDiscount = ref(0)
-const todayCount = ref(0)
-const loadingToday = ref(false)
+const oneDay = computed(() => from.value === to.value)
+const more = computed(() => rows.value.length < totalCount.value)
 
-const tableEl = ref<HTMLElement | null>(null)
-const summary = computed(() => {
-  const list = bills.value
-  return {
-    count: totalCount.value,
-    total: list.reduce((s, b) => s + Number(b.total ?? 0), 0),
-  }
-})
-const selectedStore = computed(() =>
-  stores.value.find((s) => s.id === selectedStoreId.value)
-)
-
-const totalPages = computed(() =>
-  Math.max(1, Math.ceil(totalCount.value / PAGE_SIZE))
-)
-
-onMounted(async () => {
-  await loadStores()
-})
-
-async function loadStores() {
-  loadingStores.value = true
-  storesError.value = null
+let asked = 0
+async function load(reset = true) {
+  const mine = ++asked
+  loading.value = true
+  error.value = null
+  if (reset) page.value = 1
   try {
-    const { data, error } = await supabase
-      .from('stores')
-      .select('id, name, address, phone, status, storecode')
-      .order('name', { ascending: true })
-    if (error) throw error
-    stores.value = (data ?? []) as Store[]
-    if (!selectedStoreId.value && stores.value.length) {
-      selectedStoreId.value = stores.value[0].id
-    }
-  } catch (e: unknown) {
-    storesError.value = e instanceof Error ? e.message : 'Failed to load stores'
-  } finally {
-    loadingStores.value = false
-  }
-}
-
-watch(
-  [selectedStoreId, search, dateFrom, dateTo],
-  () => {
-    page.value = 1
-    loadBills()
-  },
-  { flush: 'post' }
-)
-
-watch(selectedStoreId, () => loadTodayStats(), { immediate: false })
-
-watch(page, () => loadBills())
-
-async function loadTodayStats() {
-  if (!selectedStoreId.value) {
-    todayTotal.value = 0
-    todayDiscount.value = 0
-    todayCount.value = 0
-    return
-  }
-  loadingToday.value = true
-  try {
-    const today = fmtDateInput(new Date())
-    const { data, error } = await supabase
-      .from('bills')
-      .select('total, discount_amount')
-      .eq('storeid', selectedStoreId.value)
-      .gte('timestamp', `${today}T00:00:00`)
-      .lte('timestamp', `${today}T23:59:59`)
-    if (error) throw error
-    const rows = data ?? []
-    todayCount.value = rows.length
-    todayTotal.value = rows.reduce(
-      (s, r) => s + Number((r as { total?: number }).total ?? 0),
-      0
-    )
-    todayDiscount.value = rows.reduce(
-      (s, r) =>
-        s + Number((r as { discount_amount?: number }).discount_amount ?? 0),
-      0
-    )
+    const r = await apiGet<BillsPage>('/api/overview/bills', {
+      from: from.value,
+      to: to.value,
+      store: store.value,
+      q: query.value,
+      page: page.value,
+      size: SIZE,
+    })
+    if (mine !== asked) return
+    rows.value = reset ? r.bills : [...rows.value, ...r.bills]
+    summary.value = r.summary
+    totalCount.value = r.total_count
+    if (reset) open.value = {}
   } catch (e) {
-    console.error('Failed to load today stats', e)
-    todayTotal.value = 0
-    todayDiscount.value = 0
-    todayCount.value = 0
+    if (mine === asked) error.value = (e as Error).message
   } finally {
-    loadingToday.value = false
+    if (mine === asked) loading.value = false
   }
 }
+function loadMore() {
+  page.value += 1
+  load(false)
+}
 
-async function loadBills() {
-  if (!selectedStoreId.value) {
-    bills.value = []
-    totalCount.value = 0
-    return
-  }
-  loadingBills.value = true
-  billsError.value = null
-  expanded.value = {}
+watch([from, to, store, query], () => load())
+onMounted(() => load())
+
+// search waits until typing stops
+let typing: number | undefined
+watch(search, (v) => {
+  window.clearTimeout(typing)
+  typing = window.setTimeout(() => (query.value = v.trim()), 400)
+})
+
+async function toggle(b: BillRow) {
+  open.value[b.id] = !open.value[b.id]
+  const have = details.value[b.id]
+  if (!open.value[b.id] || (have && have !== 'failed')) return
+  details.value[b.id] = 'loading'
   try {
-    const from = (page.value - 1) * PAGE_SIZE
-    const to = from + PAGE_SIZE - 1
-
-    let q = supabase
-      .from('bills')
-      .select(
-        `id, subtotal, total, paymentmethod, timestamp, status,
-         discount_amount, discount_percentage,
-         storeid, customerid, userid, createdby, created_at,
-         customers ( id, name, phone, email, address ),
-         users!userid ( id, name, email, role )`,
-        { count: 'exact' }
-      )
-      .eq('storeid', selectedStoreId.value)
-      .order('timestamp', { ascending: false, nullsFirst: false })
-      .order('created_at', { ascending: false })
-      .range(from, to)
-
-    if (search.value.trim()) {
-      const s = search.value.trim()
-      q = q.or(`id.ilike.%${s}%,paymentmethod.ilike.%${s}%`)
-    }
-    if (dateFrom.value) {
-      q = q.gte('timestamp', `${dateFrom.value}T00:00:00`)
-    }
-    if (dateTo.value) {
-      q = q.lte('timestamp', `${dateTo.value}T23:59:59`)
-    }
-
-    const { data, error, count } = await q
-    if (error) throw error
-    bills.value = (data ?? []) as unknown as Bill[]
-    totalCount.value = count ?? bills.value.length
-
-    if (tableEl.value) {
-      animate(tableEl.value.querySelectorAll('[data-row]'), {
-        opacity: [0, 1],
-        translateY: [6, 0],
-        duration: 350,
-        delay: (_el: Element, i: number) => i * 18,
-        ease: 'out(2)',
-      })
-    }
-  } catch (e: unknown) {
-    billsError.value = e instanceof Error ? e.message : 'Failed to load bills'
-    bills.value = []
-    totalCount.value = 0
-  } finally {
-    loadingBills.value = false
+    details.value[b.id] = await apiGet<BillDetail>(`/api/overview/bills/${encodeURIComponent(b.id)}`)
+  } catch {
+    details.value[b.id] = 'failed'
   }
 }
-
-async function toggleExpand(bill: Bill) {
-  const open = !expanded.value[bill.id]
-  expanded.value = { ...expanded.value, [bill.id]: open }
-  if (open && !itemsByBill.value[bill.id]) {
-    await loadItems(bill.id)
-  }
+function detail(id: string): BillDetail | null {
+  const d = details.value[id]
+  return d && typeof d === 'object' ? d : null
 }
-
-async function loadItems(billId: string) {
-  loadingItems.value = { ...loadingItems.value, [billId]: true }
-  try {
-    const { data, error } = await supabase
-      .from('billitems')
-      .select(
-        `id, billid, productid, quantity, price, total,
-         products ( id, name, price, selling_price, barcode )`
-      )
-      .eq('billid', billId)
-      .order('id', { ascending: true })
-    if (error) throw error
-    itemsByBill.value = {
-      ...itemsByBill.value,
-      [billId]: (data ?? []) as unknown as BillItem[],
-    }
-  } catch (e: unknown) {
-    itemsByBill.value = { ...itemsByBill.value, [billId]: [] }
-    console.error('Failed to load bill items', e)
-  } finally {
-    loadingItems.value = { ...loadingItems.value, [billId]: false }
-  }
+function tax(d: BillDetail) {
+  return Math.round((d.total - (d.subtotal - d.discount)) * 100) / 100
 }
-
-function statusClass(status: string | null) {
-  const s = (status ?? '').toLowerCase()
-  if (s === 'completed' || s === 'paid' || s === 'success')
-    return 'chip chip-success'
-  if (s === 'pending' || s === 'partial') return 'chip chip-warn'
-  if (s === 'cancelled' || s === 'refunded' || s === 'failed')
-    return 'chip chip-danger'
-  return 'chip'
-}
-
-function setQuickRange(days: number | null) {
-  if (days === null) {
-    dateFrom.value = ''
-    dateTo.value = ''
-    return
-  }
-  const today = new Date()
-  const start = new Date()
-  start.setDate(today.getDate() - days + 1)
-  dateFrom.value = fmtDateInput(start)
-  dateTo.value = fmtDateInput(today)
-}
-
-function clearFilters() {
-  search.value = ''
-  dateFrom.value = ''
-  dateTo.value = ''
+function who(b: BillRow) {
+  const n = b.customer.name.trim()
+  return n && !/^walk-?in/i.test(n) ? n : 'Walk-in'
 }
 </script>
 
 <template>
-  <div class="p-4 sm:p-6 lg:p-8 max-w-[1400px] mx-auto">
-    <!-- page header -->
-    <header class="mb-4 flex items-center justify-between gap-3 flex-wrap">
-      <div class="min-w-0">
-        <h1 class="page-title">Bills</h1>
-        <p class="page-sub mt-0.5">Every bill issued at a store, with full line-item detail.</p>
-      </div>
-      <button
-        class="btn btn-ghost"
-        @click="() => { loadBills(); loadTodayStats() }"
-        :disabled="loadingBills"
-      >
-        <RefreshCw :size="14" :class="{ 'animate-spin': loadingBills }" />
-        <span>Refresh</span>
+  <div class="page">
+    <header class="page__head">
+      <h1 class="page-title">Bills</h1>
+      <button class="iconbtn" aria-label="Refresh" :disabled="loading" @click="load()">
+        <RefreshCw :size="18" :class="{ 'animate-spin': loading }" />
       </button>
     </header>
 
-    <!-- stat rail -->
-    <div class="stat-rail grid-cols-2 sm:grid-cols-4 mb-4">
-      <div class="stat-cell">
-        <p class="stat-label">Bills</p>
-        <p class="stat-value">{{ summary.count.toLocaleString() }}</p>
+    <FilterBar v-model:from="from" v-model:to="to" v-model:store="store" />
+
+    <label class="searchbox">
+      <Search :size="16" class="shrink-0 text-[var(--color-text-dim)]" />
+      <input v-model="search" type="search" placeholder="Bill no, customer name or phone" enterkeyhint="search" />
+      <button v-if="search" aria-label="Clear search" @click="search = ''"><X :size="16" /></button>
+    </label>
+
+    <!-- totals for the whole range -->
+    <section v-if="summary" class="card totals" :class="{ 'opacity-60': loading }">
+      <div>
+        <p class="totals__v">{{ rupees(summary.sales) }}</p>
+        <p class="totals__l">sales</p>
       </div>
-      <div class="stat-cell">
-        <p class="stat-label">Total (page)</p>
-        <p class="stat-value">{{ fmtMoney(summary.total) }}</p>
+      <div>
+        <p class="totals__v">{{ summary.bills }}</p>
+        <p class="totals__l">bills</p>
       </div>
-      <div class="stat-cell">
-        <p class="stat-label">Today's bills</p>
-        <p class="stat-value">
-          <span v-if="loadingToday" class="text-[var(--color-text-dim)]">…</span>
-          <span v-else>{{ fmtMoney(todayTotal) }}</span>
-        </p>
-        <p class="text-[11px] text-[var(--color-text-dim)] mt-0.5">
-          {{ todayCount }} bill{{ todayCount === 1 ? '' : 's' }}
-        </p>
+      <div>
+        <p class="totals__v">{{ rupees(summary.discount) }}</p>
+        <p class="totals__l">discount</p>
       </div>
-      <div class="stat-cell">
-        <p class="stat-label">Today's discount</p>
-        <p class="stat-value">
-          <span v-if="loadingToday" class="text-[var(--color-text-dim)]">…</span>
-          <span v-else>{{ fmtMoney(todayDiscount) }}</span>
-        </p>
+      <div v-if="summary.cancelled">
+        <p class="totals__v text-[var(--color-danger)]">{{ summary.cancelled }}</p>
+        <p class="totals__l">cancelled</p>
       </div>
+    </section>
+
+    <div v-if="error" class="card notice">
+      <AlertCircle :size="18" class="shrink-0" />
+      <p class="flex-1">{{ error }}</p>
+      <button class="btn btn-ghost" @click="load()">Try again</button>
     </div>
 
-    <!-- toolbar -->
-    <section class="card p-3.5 mb-4">
-      <div class="flex flex-wrap items-end gap-3">
-        <div class="w-full sm:w-56">
-          <label class="text-xs text-[var(--color-text-muted)] mb-1.5 flex items-center gap-1.5">
-            <StoreIcon :size="12" /> Store
-          </label>
-          <div class="relative">
-            <select
-              v-model="selectedStoreId"
-              class="input appearance-none pr-9"
-              :disabled="loadingStores"
-            >
-              <option v-if="!stores.length" value="">No stores</option>
-              <option v-for="s in stores" :key="s.id" :value="s.id">
-                {{ s.name || s.id
-                }}{{ s.storecode ? ` · ${s.storecode}` : '' }}
-              </option>
-            </select>
-            <ChevronDown
-              :size="14"
-              class="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-dim)] pointer-events-none"
-            />
+    <div v-if="!summary && loading" class="space-y-2.5" aria-busy="true">
+      <div v-for="n in 5" :key="n" class="card skeleton h-[4.5rem]" />
+    </div>
+
+    <ul v-if="rows.length" class="space-y-2">
+      <li v-for="b in rows" :key="b.id">
+        <button class="card bill" :class="{ 'bill--off': b.cancelled }" :aria-expanded="!!open[b.id]" @click="toggle(b)">
+          <div class="bill__top">
+            <div class="min-w-0">
+              <p class="bill__who">{{ store ? who(b) : shopName(b.store_name) }}</p>
+              <p class="bill__meta">
+                {{ fmtWhen(b.at, !oneDay) }}
+                <template v-if="!store && who(b) !== 'Walk-in'"> · {{ who(b) }}</template>
+              </p>
+            </div>
+            <div class="text-right shrink-0">
+              <p class="bill__total tabular">{{ rupees(b.total) }}</p>
+              <p class="bill__meta">
+                <span v-if="b.cancelled" class="chip chip-danger">Cancelled</span>
+                <template v-else>{{ b.payment || '—' }}</template>
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div class="flex-1 min-w-[10rem]">
-          <label class="text-xs text-[var(--color-text-muted)] mb-1.5 flex items-center gap-1.5">
-            <Search :size="12" /> Search
-          </label>
-          <input
-            v-model="search"
-            type="text"
-            class="input"
-            placeholder="Bill ID or payment method"
-          />
-        </div>
-
-        <div>
-          <label class="text-xs text-[var(--color-text-muted)] mb-1.5 flex items-center gap-1.5">
-            <Calendar :size="12" /> From
-          </label>
-          <input v-model="dateFrom" type="date" class="input date-input !w-36" aria-label="From date" />
-        </div>
-        <div>
-          <label class="text-xs text-[var(--color-text-muted)] mb-1.5 block">To</label>
-          <input v-model="dateTo" type="date" class="input date-input !w-36" aria-label="To date" />
-        </div>
-      </div>
-
-      <p v-if="storesError" class="text-xs text-[var(--color-danger)] mt-2.5 flex items-center gap-1">
-        <AlertCircle :size="12" /> {{ storesError }}
-      </p>
-
-      <div class="flex flex-wrap items-center gap-2 mt-3.5 pt-3.5 border-t border-[var(--color-border-soft)]">
-        <span class="text-xs text-[var(--color-text-dim)] mr-1">Quick:</span>
-        <button class="chip hover:text-[var(--color-text)] transition-colors" @click="setQuickRange(1)">
-          Today
-        </button>
-        <button class="chip hover:text-[var(--color-text)] transition-colors" @click="setQuickRange(7)">
-          Last 7 days
-        </button>
-        <button class="chip hover:text-[var(--color-text)] transition-colors" @click="setQuickRange(30)">
-          Last 30 days
-        </button>
-        <button class="chip hover:text-[var(--color-text)] transition-colors" @click="setQuickRange(null)">
-          All time
-        </button>
-        <div class="flex-1"></div>
-        <button
-          v-if="search || dateFrom || dateTo"
-          class="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-          @click="clearFilters"
-        >
-          Clear filters
-        </button>
-      </div>
-    </section>
-
-    <!-- table -->
-    <section class="card overflow-hidden">
-      <div
-        class="px-4 py-3 border-b border-[var(--color-border)] flex items-center justify-between"
-      >
-        <div class="flex items-center gap-2">
-          <Receipt :size="15" class="text-[var(--color-accent)]" />
-          <h2 class="text-sm font-medium">
-            {{ selectedStore?.name || 'Bills' }}
-            <span class="text-[var(--color-text-dim)]"
-              >· {{ totalCount.toLocaleString() }} total</span
-            >
-          </h2>
-        </div>
-        <div
-          class="text-xs text-[var(--color-text-dim)]"
-          v-if="totalPages > 1"
-        >
-          Page {{ page }} of {{ totalPages }}
-        </div>
-      </div>
-
-      <div ref="tableEl" class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr
-              class="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-dim)] border-b border-[var(--color-border)]"
-            >
-              <th class="px-3 sm:px-5 py-3 font-medium w-8"></th>
-              <th class="px-3 py-3 font-medium">Bill ID</th>
-              <th class="px-3 py-3 font-medium hidden sm:table-cell">Date</th>
-              <th class="px-3 py-3 font-medium hidden md:table-cell">
-                Customer
-              </th>
-              <th class="px-3 py-3 font-medium hidden xl:table-cell">
-                Cashier
-              </th>
-              <th class="px-3 py-3 font-medium hidden lg:table-cell">
-                Payment
-              </th>
-              <th class="px-3 py-3 font-medium text-right hidden md:table-cell">
-                Subtotal
-              </th>
-              <th class="px-3 py-3 font-medium text-right hidden lg:table-cell">
-                Discount
-              </th>
-              <th class="px-3 py-3 font-medium text-right">Total</th>
-              <th class="px-3 py-3 font-medium hidden sm:table-cell">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-if="loadingBills && !bills.length">
-              <tr v-for="i in 6" :key="`sk-${i}`" class="border-b border-[var(--color-border-soft)]">
-                <td colspan="10" class="px-4 sm:px-5 py-3">
-                  <div class="h-4 w-full bg-[var(--color-surface-2)] rounded animate-pulse"></div>
-                </td>
-              </tr>
+          <div v-if="open[b.id]" class="bill__more">
+            <p v-if="details[b.id] === 'loading'" class="bill__note">Loading items…</p>
+            <p v-else-if="details[b.id] === 'failed'" class="bill__note text-[var(--color-danger)]">Could not load the items. Tap to try again.</p>
+            <template v-else-if="detail(b.id)">
+              <ul class="items">
+                <li v-for="(it, n) in detail(b.id)!.items" :key="n">
+                  <div class="min-w-0">
+                    <p class="items__name">{{ it.name }}</p>
+                    <p class="items__sub">{{ it.qty }} × {{ rupees(it.price) }}</p>
+                  </div>
+                  <p class="items__total">{{ rupees(it.total) }}</p>
+                </li>
+                <li v-if="!detail(b.id)!.items.length"><p class="items__sub">No items on this bill.</p></li>
+              </ul>
+              <dl class="sums">
+                <div><dt>Subtotal</dt><dd>{{ rupees(detail(b.id)!.subtotal) }}</dd></div>
+                <div v-if="detail(b.id)!.discount">
+                  <dt>Discount<template v-if="detail(b.id)!.discount_pct"> ({{ detail(b.id)!.discount_pct }}%)</template></dt>
+                  <dd>− {{ rupees(detail(b.id)!.discount) }}</dd>
+                </div>
+                <div v-if="tax(detail(b.id)!) > 0.009"><dt>Tax (GST)</dt><dd>{{ rupees(tax(detail(b.id)!)) }}</dd></div>
+                <div class="sums__total"><dt>Total</dt><dd>{{ rupees(detail(b.id)!.total) }}</dd></div>
+              </dl>
+              <p class="bill__note">
+                {{ b.id }}<template v-if="b.cashier"> · by {{ b.cashier.trim() }}</template>
+                <template v-if="b.customer.phone"> · {{ b.customer.phone }}</template>
+              </p>
             </template>
+          </div>
+          <ChevronDown :size="16" class="bill__caret" :class="{ 'rotate-180': open[b.id] }" />
+        </button>
+      </li>
+    </ul>
 
-            <template v-else-if="billsError">
-              <tr>
-                <td colspan="10" class="px-4 sm:px-5 py-12 text-center">
-                  <AlertCircle :size="22" class="mx-auto text-[var(--color-danger)]" />
-                  <p class="mt-2 text-sm text-[var(--color-danger)]">{{ billsError }}</p>
-                </td>
-              </tr>
-            </template>
+    <p v-if="summary && !rows.length && !loading" class="card empty">
+      {{ query ? 'No bills match that search.' : 'No bills for these dates.' }}
+    </p>
 
-            <template v-else-if="!bills.length">
-              <tr>
-                <td colspan="10" class="px-4 sm:px-5 py-16 text-center">
-                  <Inbox :size="28" class="mx-auto text-[var(--color-text-dim)]" />
-                  <p class="mt-3 text-sm text-[var(--color-text-muted)]">
-                    No bills found for this store and filters.
-                  </p>
-                </td>
-              </tr>
-            </template>
-
-            <template v-else>
-              <template v-for="b in bills" :key="b.id">
-                <tr
-                  data-row
-                  class="border-b border-[var(--color-border-soft)] hover:bg-[var(--color-surface-2)]/60 cursor-pointer transition-colors"
-                  @click="toggleExpand(b)"
-                >
-                  <td class="px-3 sm:px-5 py-3 text-[var(--color-text-dim)]">
-                    <ChevronRight
-                      :size="14"
-                      class="transition-transform duration-200"
-                      :class="{ 'rotate-90 text-[var(--color-accent)]': expanded[b.id] }"
-                    />
-                  </td>
-                  <td class="px-3 py-3 font-mono text-[12px] sm:text-[12.5px] max-w-[140px] sm:max-w-none truncate">
-                    {{ b.id }}
-                    <div class="sm:hidden text-[10px] text-[var(--color-text-dim)] font-sans mt-0.5 truncate">
-                      {{ fmtDate(b.timestamp || b.created_at, false) }}
-                    </div>
-                  </td>
-                  <td class="px-3 py-3 whitespace-nowrap hidden sm:table-cell">
-                    {{ fmtDate(b.timestamp || b.created_at) }}
-                  </td>
-                  <td class="px-3 py-3 hidden md:table-cell">
-                    <div v-if="b.customers" class="flex flex-col">
-                      <span>{{ b.customers.name || '—' }}</span>
-                      <span class="text-xs text-[var(--color-text-dim)]">
-                        {{ b.customers.phone || '' }}
-                      </span>
-                    </div>
-                    <span v-else class="text-[var(--color-text-dim)]">Walk-in</span>
-                  </td>
-                  <td class="px-3 py-3 hidden xl:table-cell">
-                    <span class="text-[var(--color-text-muted)]">
-                      {{ b.users?.name || b.createdby || '—' }}
-                    </span>
-                  </td>
-                  <td class="px-3 py-3 hidden lg:table-cell">
-                    <span class="inline-flex items-center gap-1.5 text-[var(--color-text-muted)]">
-                      <CreditCard :size="13" />
-                      {{ b.paymentmethod || '—' }}
-                    </span>
-                  </td>
-                  <td class="px-3 py-3 text-right tabular-nums hidden md:table-cell">
-                    {{ fmtMoney(b.subtotal) }}
-                  </td>
-                  <td class="px-3 py-3 text-right tabular-nums text-[var(--color-text-muted)] hidden lg:table-cell">
-                    {{
-                      Number(b.discount_amount ?? 0) > 0
-                        ? `−${fmtMoney(b.discount_amount)}`
-                        : '—'
-                    }}
-                  </td>
-                  <td class="px-3 py-3 text-right font-medium tabular-nums whitespace-nowrap">
-                    {{ fmtMoney(b.total) }}
-                  </td>
-                  <td class="px-3 py-3 hidden sm:table-cell">
-                    <span :class="statusClass(b.status)">{{ b.status || 'unknown' }}</span>
-                  </td>
-                </tr>
-                <tr v-if="expanded[b.id]" :key="`d-${b.id}`" class="bg-[var(--color-surface-2)]/40">
-                  <td colspan="10" class="px-3 sm:px-5 py-4 sm:py-5">
-                    <div class="sm:hidden mb-4">
-                      <span :class="statusClass(b.status)">{{
-                        b.status || 'unknown'
-                      }}</span>
-                    </div>
-                    <div class="grid gap-5 md:grid-cols-3 mb-5">
-                      <div>
-                        <p class="text-[11px] uppercase tracking-wider text-[var(--color-text-dim)] mb-1.5">
-                          Customer
-                        </p>
-                        <div v-if="b.customers" class="space-y-1 text-sm">
-                          <p class="flex items-center gap-2">
-                            <UserIcon :size="13" class="text-[var(--color-text-dim)]" />
-                            {{ b.customers.name || '—' }}
-                          </p>
-                          <p
-                            v-if="b.customers.phone"
-                            class="flex items-center gap-2 text-[var(--color-text-muted)]"
-                          >
-                            <Phone :size="13" class="text-[var(--color-text-dim)]" />
-                            {{ b.customers.phone }}
-                          </p>
-                          <p
-                            v-if="b.customers.email"
-                            class="flex items-center gap-2 text-[var(--color-text-muted)]"
-                          >
-                            <Mail :size="13" class="text-[var(--color-text-dim)]" />
-                            {{ b.customers.email }}
-                          </p>
-                          <p
-                            v-if="b.customers.address"
-                            class="text-[var(--color-text-muted)] text-xs leading-relaxed"
-                          >
-                            {{ b.customers.address }}
-                          </p>
-                        </div>
-                        <p v-else class="text-sm text-[var(--color-text-dim)]">
-                          Walk-in customer
-                        </p>
-                      </div>
-
-                      <div>
-                        <p class="text-[11px] uppercase tracking-wider text-[var(--color-text-dim)] mb-1.5">
-                          Cashier
-                        </p>
-                        <div class="space-y-1 text-sm">
-                          <p>{{ b.users?.name || '—' }}</p>
-                          <p class="text-[var(--color-text-muted)] text-xs">
-                            {{ b.users?.email || '' }}
-                          </p>
-                          <p class="text-[var(--color-text-dim)] text-xs">
-                            User ID: {{ b.userid || b.createdby || '—' }}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div>
-                        <p class="text-[11px] uppercase tracking-wider text-[var(--color-text-dim)] mb-1.5">
-                          Bill meta
-                        </p>
-                        <div class="space-y-1 text-sm">
-                          <p class="font-mono text-xs">{{ b.id }}</p>
-                          <p class="text-[var(--color-text-muted)] text-xs">
-                            Created {{ fmtDate(b.created_at) }}
-                          </p>
-                          <p
-                            v-if="Number(b.discount_percentage ?? 0) > 0"
-                            class="text-[var(--color-text-muted)] text-xs"
-                          >
-                            Discount applied: {{ b.discount_percentage }}%
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="rounded-lg border border-[var(--color-border)] overflow-hidden overflow-x-auto">
-                      <table class="w-full text-sm">
-                        <thead>
-                          <tr
-                            class="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-dim)] bg-[var(--color-surface)]"
-                          >
-                            <th class="px-3 sm:px-4 py-2 font-medium">Product</th>
-                            <th class="px-3 sm:px-4 py-2 font-medium hidden md:table-cell">
-                              Barcode
-                            </th>
-                            <th class="px-3 sm:px-4 py-2 font-medium text-right">
-                              Qty
-                            </th>
-                            <th class="px-3 sm:px-4 py-2 font-medium text-right hidden sm:table-cell">
-                              Price
-                            </th>
-                            <th class="px-3 sm:px-4 py-2 font-medium text-right">
-                              Total
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr v-if="loadingItems[b.id]">
-                            <td colspan="5" class="px-4 py-6 text-center text-[var(--color-text-dim)]">
-                              <span class="inline-flex items-center gap-2">
-                                <span class="spinner" style="border-top-color: var(--color-accent); border-color: oklch(56% 0.2 258 / 0.25)"></span>
-                                Loading items…
-                              </span>
-                            </td>
-                          </tr>
-                          <tr
-                            v-else-if="!itemsByBill[b.id] || !itemsByBill[b.id].length"
-                          >
-                            <td
-                              colspan="5"
-                              class="px-4 py-6 text-center text-sm text-[var(--color-text-dim)]"
-                            >
-                              No line items recorded.
-                            </td>
-                          </tr>
-                          <tr
-                            v-else
-                            v-for="it in itemsByBill[b.id]"
-                            :key="it.id"
-                            class="border-t border-[var(--color-border-soft)]"
-                          >
-                            <td class="px-3 sm:px-4 py-2.5">
-                              <div>
-                                {{ it.products?.name || it.productid || '—' }}
-                              </div>
-                              <div
-                                class="md:hidden font-mono text-[10px] text-[var(--color-text-dim)] mt-0.5"
-                                v-if="it.products?.barcode"
-                              >
-                                {{ it.products.barcode }}
-                              </div>
-                              <div
-                                class="sm:hidden text-[11px] text-[var(--color-text-muted)] mt-0.5 tabular-nums"
-                              >
-                                {{ fmtMoney(it.price) }} × {{ it.quantity }}
-                              </div>
-                            </td>
-                            <td class="px-3 sm:px-4 py-2.5 font-mono text-xs text-[var(--color-text-muted)] hidden md:table-cell">
-                              {{ it.products?.barcode || '—' }}
-                            </td>
-                            <td class="px-3 sm:px-4 py-2.5 text-right tabular-nums">
-                              {{ it.quantity }}
-                            </td>
-                            <td class="px-3 sm:px-4 py-2.5 text-right tabular-nums text-[var(--color-text-muted)] hidden sm:table-cell">
-                              {{ fmtMoney(it.price) }}
-                            </td>
-                            <td class="px-3 sm:px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
-                              {{ fmtMoney(it.total) }}
-                            </td>
-                          </tr>
-                        </tbody>
-                        <tfoot v-if="itemsByBill[b.id]?.length">
-                          <tr class="border-t border-[var(--color-border)] bg-[var(--color-surface)]">
-                            <td class="px-4 py-2.5 text-[var(--color-text-muted)]" colspan="3">
-                              Subtotal
-                            </td>
-                            <td></td>
-                            <td class="px-4 py-2.5 text-right tabular-nums">
-                              {{ fmtMoney(b.subtotal) }}
-                            </td>
-                          </tr>
-                          <tr
-                            v-if="Number(b.discount_amount ?? 0) > 0"
-                            class="bg-[var(--color-surface)]"
-                          >
-                            <td class="px-4 py-2.5 text-[var(--color-text-muted)]" colspan="3">
-                              Discount
-                              <span
-                                v-if="Number(b.discount_percentage ?? 0) > 0"
-                                class="text-[var(--color-text-dim)]"
-                              >
-                                ({{ b.discount_percentage }}%)
-                              </span>
-                            </td>
-                            <td></td>
-                            <td class="px-4 py-2.5 text-right tabular-nums text-[var(--color-text-muted)]">
-                              −{{ fmtMoney(b.discount_amount) }}
-                            </td>
-                          </tr>
-                          <tr class="bg-[var(--color-surface)] border-t border-[var(--color-border)]">
-                            <td class="px-4 py-2.5 font-medium" colspan="3">
-                              Total
-                            </td>
-                            <td></td>
-                            <td class="px-4 py-2.5 text-right font-semibold tabular-nums">
-                              {{ fmtMoney(b.total) }}
-                            </td>
-                          </tr>
-                        </tfoot>
-                      </table>
-                    </div>
-                  </td>
-                </tr>
-              </template>
-            </template>
-          </tbody>
-        </table>
-      </div>
-
-      <div
-        v-if="totalPages > 1"
-        class="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--color-border)]"
-      >
-        <p class="text-xs text-[var(--color-text-dim)]">
-          Showing
-          <span class="text-[var(--color-text-muted)]">
-            {{ (page - 1) * PAGE_SIZE + 1 }}–{{
-              Math.min(page * PAGE_SIZE, totalCount)
-            }}
-          </span>
-          of {{ totalCount.toLocaleString() }}
-        </p>
-        <div class="flex items-center gap-2">
-          <button
-            class="btn btn-ghost !py-1.5 !px-3"
-            :disabled="page <= 1 || loadingBills"
-            @click="page = Math.max(1, page - 1)"
-          >
-            Previous
-          </button>
-          <button
-            class="btn btn-ghost !py-1.5 !px-3"
-            :disabled="page >= totalPages || loadingBills"
-            @click="page = Math.min(totalPages, page + 1)"
-          >
-            Next
-          </button>
-        </div>
-      </div>
-    </section>
+    <button v-if="more" class="btn btn-ghost w-full mt-3 h-11" :disabled="loading" @click="loadMore">
+      {{ loading ? 'Loading…' : `Show more (${totalCount - rows.length} left)` }}
+    </button>
   </div>
 </template>
+
+<style scoped>
+.page {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 0.75rem 0.875rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+@media (min-width: 60rem) {
+  .page {
+    padding: 2rem 1.5rem;
+  }
+}
+.page__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.iconbtn {
+  height: 2.5rem;
+  width: 2.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.searchbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+}
+.searchbox input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 0.9375rem;
+  color: var(--color-text);
+}
+.searchbox input::-webkit-search-cancel-button {
+  display: none;
+}
+.searchbox button {
+  border: 0;
+  background: none;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  display: flex;
+}
+.totals {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  transition: opacity 200ms;
+}
+.totals__v {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.0625rem;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.totals__l {
+  font-size: 0.6875rem;
+  color: var(--color-text-dim);
+}
+.bill {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0.75rem 2.25rem 0.75rem 0.875rem;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.bill:active {
+  background: var(--color-surface-2);
+}
+.bill--off .bill__total {
+  text-decoration: line-through;
+  color: var(--color-text-dim);
+}
+.bill__top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.bill__who {
+  font-weight: 600;
+  font-size: 0.9375rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bill__meta {
+  font-size: 0.75rem;
+  color: var(--color-text-dim);
+  margin-top: 0.125rem;
+}
+.bill__total {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.0625rem;
+}
+.bill__caret {
+  position: absolute;
+  right: 0.75rem;
+  top: 1.125rem;
+  color: var(--color-text-dim);
+  transition: transform 200ms;
+}
+.bill__more {
+  margin-top: 0.75rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--color-border-soft);
+}
+.bill__note {
+  font-size: 0.75rem;
+  color: var(--color-text-dim);
+  margin-top: 0.5rem;
+  word-break: break-all;
+}
+.items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.3125rem 0;
+}
+.items__name {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.items__sub {
+  font-size: 0.75rem;
+  color: var(--color-text-dim);
+}
+.items__total {
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sums {
+  margin-top: 0.375rem;
+  padding-top: 0.375rem;
+  border-top: 1px dashed var(--color-border);
+  font-size: 0.8125rem;
+}
+.sums div {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.125rem 0;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.sums__total {
+  font-weight: 600;
+  color: var(--color-text) !important;
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  color: var(--color-danger);
+  font-size: 0.875rem;
+}
+.empty {
+  padding: 1.25rem;
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--color-surface) 0%, var(--color-surface-2) 50%, var(--color-surface) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.2s linear infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+</style>

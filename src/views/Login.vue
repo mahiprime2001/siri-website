@@ -38,7 +38,7 @@ async function onSubmit() {
   loading.value = true
   try {
     await login(email.value, password.value)
-    const redirect = (route.query.redirect as string) || '/bills'
+    const redirect = (route.query.redirect as string) || '/today'
     router.replace(redirect)
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : 'Sign in failed.'
