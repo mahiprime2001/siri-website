@@ -4,6 +4,7 @@ import { addDays, format, parseISO } from 'date-fns'
 import { ChevronLeft, ChevronRight, ChevronDown, RefreshCw, Users, Monitor, AlertCircle } from 'lucide-vue-next'
 import { apiGet } from '../lib/api'
 import { fmtMoney, shopName } from '../lib/format'
+import { useWide } from '../lib/wide'
 
 interface StoreDay {
   id: string
@@ -42,6 +43,7 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const open = ref<Record<string, boolean>>({})
 const picker = ref<HTMLInputElement | null>(null)
+const wide = useWide()
 
 const isToday = computed(() => day.value === todayKey())
 const dayLabel = computed(() => {
@@ -193,9 +195,9 @@ const updated = computed(() => (data.value ? time(data.value.generated_at.slice(
 
       <!-- one card per shop -->
       <h2 class="section">Shops</h2>
-      <ul class="space-y-2.5">
+      <ul class="shops">
         <li v-for="s in busy" :key="s.id">
-          <button class="card shop" :aria-expanded="!!open[s.id]" @click="open[s.id] = !open[s.id]">
+          <button class="card shop" :aria-expanded="wide || !!open[s.id]" @click="open[s.id] = !open[s.id]">
             <div class="shop__top">
               <div class="min-w-0">
                 <p class="shop__name">{{ shortName(s) }}</p>
@@ -222,10 +224,10 @@ const updated = computed(() => (data.value ? time(data.value.generated_at.slice(
                 PC {{ s.pc.online ? 'on' : 'off' }}
               </span>
               <span v-if="s.cancelled" class="chip chip-warn">{{ s.cancelled }} cancelled</span>
-              <ChevronDown :size="16" class="shop__caret" :class="{ 'rotate-180': open[s.id] }" />
+              <ChevronDown v-if="!wide" :size="16" class="shop__caret" :class="{ 'rotate-180': open[s.id] }" />
             </div>
 
-            <div v-if="open[s.id]" class="shop__more">
+            <div v-if="wide || open[s.id]" class="shop__more">
               <div v-if="s.sales" class="paybar" aria-hidden="true">
                 <span class="pay-cash" :style="{ width: share(s, s.pay.cash) }" />
                 <span class="pay-upi" :style="{ width: share(s, s.pay.upi) }" />
@@ -262,9 +264,12 @@ const updated = computed(() => (data.value ? time(data.value.generated_at.slice(
   margin: 0 auto;
   padding: 0.75rem 0.875rem 1.5rem;
 }
+.shops > li + li {
+  margin-top: 0.625rem;
+}
 @media (min-width: 60rem) {
-  .today {
-    padding: 2rem 1.5rem;
+  .shops > li + li {
+    margin-top: 0;
   }
 }
 
@@ -544,6 +549,73 @@ const updated = computed(() => (data.value ? time(data.value.generated_at.slice(
 @media (prefers-reduced-motion: reduce) {
   .skeleton {
     animation: none;
+  }
+}
+@media (min-width: 60rem) {
+  .today {
+    max-width: 76rem;
+    padding: 1.75rem 2rem 2.5rem;
+  }
+  .dayline {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+  }
+  .daylabel {
+    margin-right: 0.75rem;
+  }
+  .dayline > .iconbtn:first-child {
+    order: 2;
+  }
+  .dayline > .iconbtn:last-child {
+    order: 3;
+  }
+  .daylabel {
+    order: 1;
+    text-align: left;
+    padding: 0;
+  }
+  .daylabel__main {
+    font-size: 1.75rem;
+  }
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(16rem, auto) 1fr;
+    align-items: center;
+    column-gap: 2.5rem;
+    padding: 1.25rem 1.5rem;
+  }
+  .hero > .flex {
+    grid-row: 1 / span 2;
+  }
+  .hero__row {
+    margin-top: 0;
+    padding-top: 0;
+    padding-left: 2.5rem;
+    border-top: 0;
+    border-left: 1px solid var(--color-border-soft);
+  }
+  .hero__k {
+    font-size: 1.625rem;
+  }
+  .hero__l {
+    font-size: 0.75rem;
+  }
+  .hero__foot {
+    grid-column: 2;
+    padding-left: 2.5rem;
+  }
+  .shops {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+    gap: 0.875rem;
+    align-items: start;
+  }
+  .shop {
+    cursor: default;
+  }
+  .shop:active {
+    background: var(--color-surface);
   }
 }
 </style>

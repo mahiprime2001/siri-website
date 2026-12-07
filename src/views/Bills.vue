@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { format } from 'date-fns'
 import { AlertCircle, ChevronDown, RefreshCw, Search, X } from 'lucide-vue-next'
 import FilterBar from '../components/FilterBar.vue'
+import BillDetail, { type BillDetailData } from '../components/BillDetail.vue'
+import { useWide } from '../lib/wide'
 import { apiGet } from '../lib/api'
 import { fmtWhen, rupees, shopName } from '../lib/format'
 
@@ -27,15 +29,6 @@ interface BillsPage {
   summary: { bills: number; cancelled: number; sales: number; discount: number }
   bills: BillRow[]
 }
-interface BillDetail {
-  id: string
-  subtotal: number
-  discount: number
-  discount_pct: number
-  total: number
-  cashier: string
-  items: { name: string; barcode: string; qty: number; price: number; total: number }[]
-}
 
 const SIZE = 30
 const today = format(new Date(), 'yyyy-MM-dd')
@@ -53,7 +46,10 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 
 const open = ref<Record<string, boolean>>({})
-const details = ref<Record<string, BillDetail | 'loading' | 'failed'>>({})
+const details = ref<Record<string, BillDetailData | 'loading' | 'failed'>>({})
+const wide = useWide()
+const selected = ref<string | null>(null)
+const selectedRow = computed(() => rows.value.find((b) => b.id === selected.value) ?? null)
 
 const oneDay = computed(() => from.value === to.value)
 const more = computed(() => rows.value.length < totalCount.value)
@@ -77,7 +73,11 @@ async function load(reset = true) {
     rows.value = reset ? r.bills : [...rows.value, ...r.bills]
     summary.value = r.summary
     totalCount.value = r.total_count
-    if (reset) open.value = {}
+    if (reset) {
+      open.value = {}
+      selected.value = wide.value && r.bills[0] ? r.bills[0].id : null
+      if (selected.value) fetchDetail(selected.value)
+    }
   } catch (e) {
     if (mine === asked) error.value = (e as Error).message
   } finally {
@@ -99,23 +99,25 @@ watch(search, (v) => {
   typing = window.setTimeout(() => (query.value = v.trim()), 400)
 })
 
-async function toggle(b: BillRow) {
-  open.value[b.id] = !open.value[b.id]
-  const have = details.value[b.id]
-  if (!open.value[b.id] || (have && have !== 'failed')) return
-  details.value[b.id] = 'loading'
-  try {
-    details.value[b.id] = await apiGet<BillDetail>(`/api/overview/bills/${encodeURIComponent(b.id)}`)
-  } catch {
-    details.value[b.id] = 'failed'
+/** Phone: tap opens the bill in place. Desktop: click shows it in the side panel. */
+function toggle(b: BillRow) {
+  if (wide.value) {
+    selected.value = b.id
+  } else {
+    open.value[b.id] = !open.value[b.id]
+    if (!open.value[b.id]) return
   }
+  fetchDetail(b.id)
 }
-function detail(id: string): BillDetail | null {
-  const d = details.value[id]
-  return d && typeof d === 'object' ? d : null
-}
-function tax(d: BillDetail) {
-  return Math.round((d.total - (d.subtotal - d.discount)) * 100) / 100
+async function fetchDetail(id: string, again = false) {
+  const have = details.value[id]
+  if (have && have !== 'failed' && !again) return
+  details.value[id] = 'loading'
+  try {
+    details.value[id] = await apiGet<BillDetailData>(`/api/overview/bills/${encodeURIComponent(id)}`)
+  } catch {
+    details.value[id] = 'failed'
+  }
 }
 function who(b: BillRow) {
   const n = b.customer.name.trim()
@@ -132,6 +134,7 @@ function who(b: BillRow) {
       </button>
     </header>
 
+    <div class="tools">
     <FilterBar v-model:from="from" v-model:to="to" v-model:store="store" />
 
     <label class="searchbox">
@@ -139,6 +142,7 @@ function who(b: BillRow) {
       <input v-model="search" type="search" placeholder="Bill no, customer name or phone" enterkeyhint="search" />
       <button v-if="search" aria-label="Clear search" @click="search = ''"><X :size="16" /></button>
     </label>
+    </div>
 
     <!-- totals for the whole range -->
     <section v-if="summary" class="card totals" :class="{ 'opacity-60': loading }">
@@ -170,10 +174,25 @@ function who(b: BillRow) {
       <div v-for="n in 5" :key="n" class="card skeleton h-[4.5rem]" />
     </div>
 
-    <ul v-if="rows.length" class="space-y-2">
+    <div class="split" :class="{ 'split--wide': wide && rows.length }">
+    <div class="split__list">
+    <div v-if="wide && rows.length" class="thead">
+      <span>Time</span><span>Shop</span><span>Customer</span><span>Paid by</span><span class="text-right">Amount</span>
+    </div>
+    <ul v-if="rows.length" class="list" :class="{ 'card list--table': wide }">
       <li v-for="b in rows" :key="b.id">
-        <button class="card bill" :class="{ 'bill--off': b.cancelled }" :aria-expanded="!!open[b.id]" @click="toggle(b)">
-          <div class="bill__top">
+        <button class="bill" :class="{ 'bill--off': b.cancelled, 'bill--on': wide && selected === b.id, card: !wide }" :aria-expanded="wide ? selected === b.id : !!open[b.id]" @click="toggle(b)">
+          <div v-if="wide" class="bill__cols">
+            <span class="tabular">{{ fmtWhen(b.at, !oneDay) }}</span>
+            <span class="truncate">{{ shopName(b.store_name) }}</span>
+            <span class="truncate">{{ who(b) }}</span>
+            <span>{{ b.payment || '—' }}</span>
+            <span class="bill__amt">
+              <span v-if="b.cancelled" class="chip chip-danger mr-1.5">Cancelled</span>
+              <span class="bill__total">{{ rupees(b.total) }}</span>
+            </span>
+          </div>
+          <div v-else class="bill__top">
             <div class="min-w-0">
               <p class="bill__who">{{ store ? who(b) : shopName(b.store_name) }}</p>
               <p class="bill__meta">
@@ -190,36 +209,10 @@ function who(b: BillRow) {
             </div>
           </div>
 
-          <div v-if="open[b.id]" class="bill__more">
-            <p v-if="details[b.id] === 'loading'" class="bill__note">Loading items…</p>
-            <p v-else-if="details[b.id] === 'failed'" class="bill__note text-[var(--color-danger)]">Could not load the items. Tap to try again.</p>
-            <template v-else-if="detail(b.id)">
-              <ul class="items">
-                <li v-for="(it, n) in detail(b.id)!.items" :key="n">
-                  <div class="min-w-0">
-                    <p class="items__name">{{ it.name }}</p>
-                    <p class="items__sub">{{ it.qty }} × {{ rupees(it.price) }}</p>
-                  </div>
-                  <p class="items__total">{{ rupees(it.total) }}</p>
-                </li>
-                <li v-if="!detail(b.id)!.items.length"><p class="items__sub">No items on this bill.</p></li>
-              </ul>
-              <dl class="sums">
-                <div><dt>Subtotal</dt><dd>{{ rupees(detail(b.id)!.subtotal) }}</dd></div>
-                <div v-if="detail(b.id)!.discount">
-                  <dt>Discount<template v-if="detail(b.id)!.discount_pct"> ({{ detail(b.id)!.discount_pct }}%)</template></dt>
-                  <dd>− {{ rupees(detail(b.id)!.discount) }}</dd>
-                </div>
-                <div v-if="tax(detail(b.id)!) > 0.009"><dt>Tax (GST)</dt><dd>{{ rupees(tax(detail(b.id)!)) }}</dd></div>
-                <div class="sums__total"><dt>Total</dt><dd>{{ rupees(detail(b.id)!.total) }}</dd></div>
-              </dl>
-              <p class="bill__note">
-                {{ b.id }}<template v-if="b.cashier"> · by {{ b.cashier.trim() }}</template>
-                <template v-if="b.customer.phone"> · {{ b.customer.phone }}</template>
-              </p>
-            </template>
+          <div v-if="!wide && open[b.id]" class="bill__more">
+            <BillDetail :detail="details[b.id]" :bill-id="b.id" :phone="b.customer.phone" @retry="fetchDetail(b.id, true)" />
           </div>
-          <ChevronDown :size="16" class="bill__caret" :class="{ 'rotate-180': open[b.id] }" />
+          <ChevronDown v-if="!wide" :size="16" class="bill__caret" :class="{ 'rotate-180': open[b.id] }" />
         </button>
       </li>
     </ul>
@@ -231,6 +224,24 @@ function who(b: BillRow) {
     <button v-if="more" class="btn btn-ghost w-full mt-3 h-11" :disabled="loading" @click="loadMore">
       {{ loading ? 'Loading…' : `Show more (${totalCount - rows.length} left)` }}
     </button>
+    </div>
+
+    <!-- desktop: the chosen bill -->
+    <aside v-if="wide && rows.length" class="split__panel card">
+      <template v-if="selectedRow">
+        <div class="panel__head">
+          <div class="min-w-0">
+            <p class="panel__who">{{ who(selectedRow) }}</p>
+            <p class="bill__meta">{{ shopName(selectedRow.store_name) }} · {{ fmtWhen(selectedRow.at) }} · {{ selectedRow.payment || '—' }}</p>
+          </div>
+          <p class="panel__total">{{ rupees(selectedRow.total) }}</p>
+        </div>
+        <p v-if="selectedRow.cancelled" class="chip chip-danger mt-2">Cancelled</p>
+        <BillDetail :detail="details[selectedRow.id]" :bill-id="selectedRow.id" :phone="selectedRow.customer.phone" @retry="fetchDetail(selectedRow.id, true)" />
+      </template>
+      <p v-else class="bill__meta">Pick a bill to see its items.</p>
+    </aside>
+    </div>
   </div>
 </template>
 
@@ -433,6 +444,119 @@ function who(b: BillRow) {
   }
   to {
     background-position: -200% 0;
+  }
+}
+</style>
+<style scoped>
+.list > li + li {
+  margin-top: 0.5rem;
+}
+.bill {
+  background: var(--color-surface);
+}
+@media (min-width: 60rem) {
+  .page {
+    max-width: 80rem;
+    padding: 1.75rem 2rem 2.5rem;
+    gap: 0.875rem;
+  }
+  .page-title {
+    font-size: 1.75rem;
+  }
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0.625rem;
+  }
+  .tools .searchbox {
+    flex: 1;
+    min-width: 16rem;
+  }
+  .totals {
+    grid-auto-columns: minmax(0, 12rem);
+    justify-content: start;
+    padding: 0.875rem 1.25rem;
+  }
+  .totals__v {
+    font-size: 1.375rem;
+  }
+  .split--wide {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 24rem;
+    gap: 1rem;
+    align-items: start;
+  }
+  .thead,
+  .bill__cols {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1.4fr) minmax(0, 1fr) 4.5rem 7rem;
+    gap: 0.75rem;
+    align-items: center;
+  }
+  .bill__cols .tabular {
+    font-family: inherit;
+  }
+  .thead {
+    padding: 0 1rem 0.375rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--color-text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .list--table {
+    overflow: hidden;
+  }
+  .list--table > li + li {
+    margin-top: 0;
+    border-top: 1px solid var(--color-border-soft);
+  }
+  .list--table .bill {
+    padding: 0.625rem 1rem;
+    border-radius: 0;
+    font-size: 0.875rem;
+  }
+  .list--table .bill:hover {
+    background: var(--color-surface-2);
+  }
+  .bill--on,
+  .list--table .bill--on:hover {
+    background: oklch(56% 0.2 258 / 0.08);
+    box-shadow: inset 3px 0 0 var(--color-accent);
+  }
+  .bill__amt {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+  }
+  .bill__amt .bill__total {
+    font-size: 0.9375rem;
+  }
+  .split__panel {
+    position: sticky;
+    top: 1.25rem;
+    padding: 1rem 1.125rem;
+    max-height: calc(100dvh - 2.5rem);
+    overflow-y: auto;
+  }
+  .panel__head {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding-bottom: 0.625rem;
+    border-bottom: 1px solid var(--color-border-soft);
+    margin-bottom: 0.375rem;
+  }
+  .panel__who {
+    font-weight: 600;
+    font-size: 1rem;
+  }
+  .panel__total {
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: 1.375rem;
+    white-space: nowrap;
   }
 }
 </style>

@@ -209,3 +209,44 @@ function setTo(v: string) {
   outline: none;
 }
 </style>
+<style scoped>
+@media (min-width: 60rem) {
+  .fbar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .fbar__chips {
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+  }
+  .pill:hover:not(.pill--on) {
+    background: var(--color-surface-2);
+  }
+  .fbar__shop {
+    order: 3;
+    width: 15rem;
+    height: 2.25rem;
+  }
+  .fbar__custom {
+    order: 4;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .fbar__custom label {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+  .fbar__custom label span {
+    margin: 0;
+  }
+  .fbar__custom input {
+    width: auto;
+    height: 2.25rem;
+  }
+}
+</style>

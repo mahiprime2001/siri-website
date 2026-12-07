@@ -7,6 +7,7 @@ import BarChart from '../components/BarChart.vue'
 import BarList from '../components/BarList.vue'
 import { apiGet } from '../lib/api'
 import { rupees, shopName } from '../lib/format'
+import { useWide } from '../lib/wide'
 
 interface Sales {
   from: string
@@ -24,6 +25,7 @@ const iso = (d: Date) => format(d, 'yyyy-MM-dd')
 const from = ref(iso(addDays(new Date(), -29)))
 const to = ref(iso(new Date()))
 const store = ref('')
+const wide = useWide()
 const data = ref<Sales | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -164,24 +166,32 @@ const products = computed(() =>
         </div>
       </section>
 
-      <section v-if="span > 1" class="card block">
+      <div class="blocks">
+      <section v-if="span > 1" class="card block block--full">
         <h2 class="block__title">Sales by day</h2>
-        <BarChart :items="days" :format="(n) => rupees(Math.round(n))" :label-every="dayLabelEvery" start="last" />
+        <BarChart :items="days" :format="(n) => rupees(Math.round(n))" :label-every="dayLabelEvery" start="last" :height="wide ? 220 : 140" />
       </section>
 
+      <div class="col">
       <section v-if="!store && shops.length > 1" class="card block">
         <h2 class="block__title">By shop</h2>
         <BarList :items="shops" :format="(n) => rupees(Math.round(n))" />
       </section>
 
+      <section v-if="products.length" class="card block block--last">
+        <h2 class="block__title">Top products</h2>
+        <BarList :items="products" :format="(n) => rupees(Math.round(n))" />
+      </section>
+      </div>
+      <div class="col">
       <section v-if="hours.length" class="card block">
         <h2 class="block__title">Busy hours</h2>
-        <BarChart :items="hours" :format="(n) => rupees(Math.round(n))" :height="110" :label-every="2" />
+        <BarChart :items="hours" :format="(n) => rupees(Math.round(n))" :height="wide ? 160 : 110" :label-every="2" />
       </section>
 
       <section v-if="span >= 7" class="card block">
         <h2 class="block__title">By day of the week</h2>
-        <BarChart :items="weekdays" :format="(n) => rupees(Math.round(n))" :height="110" />
+        <BarChart :items="weekdays" :format="(n) => rupees(Math.round(n))" :height="wide ? 160 : 110" />
       </section>
 
       <section v-if="pays.length" class="card block">
@@ -189,10 +199,8 @@ const products = computed(() =>
         <BarList :items="pays" :format="(n) => rupees(Math.round(n))" />
       </section>
 
-      <section v-if="products.length" class="card block">
-        <h2 class="block__title">Top products</h2>
-        <BarList :items="products" :format="(n) => rupees(Math.round(n))" />
-      </section>
+      </div>
+      </div>
 
       <p v-if="!data.totals.bills" class="card empty">No bills for these dates.</p>
     </template>
@@ -315,6 +323,69 @@ const products = computed(() =>
   }
   to {
     background-position: -200% 0;
+  }
+}
+</style>
+<style scoped>
+.blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+/* Phone: the two desktop columns melt into one list; top products stays last. */
+.col {
+  display: contents;
+}
+.block--last {
+  order: 1;
+}
+/* Desktop: hero as one strip, sales-by-day across the top, the rest two to a row. After the base rules so it wins. */
+@media (min-width: 60rem) {
+  .page {
+    max-width: 80rem;
+    gap: 1rem;
+  }
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    column-gap: 1.5rem;
+    align-items: center;
+    padding: 1.25rem 1.5rem;
+  }
+  .hero__value {
+    font-size: 2.5rem;
+  }
+  .hero__row {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    margin: 0;
+    padding: 0.25rem 0 0.25rem 1.5rem;
+    border-top: 0;
+    border-left: 1px solid var(--color-border-soft);
+  }
+  .hero__k {
+    font-size: 1.5rem;
+  }
+  .hero__l {
+    font-size: 0.75rem;
+  }
+  .blocks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    align-items: start;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+  }
+  .block {
+    padding: 1.125rem 1.25rem 1rem;
+  }
+  .block--full {
+    grid-column: 1 / -1;
   }
 }
 </style>

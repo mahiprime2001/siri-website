@@ -258,6 +258,7 @@ function dayName(day: string) {
       <div v-for="n in 4" :key="n" class="card skeleton h-16" />
     </div>
 
+    <div class="shops">
     <section v-for="g in groups" :key="g.id" class="shop">
       <h2 class="shop__title">
         <span>{{ g.name }}</span>
@@ -313,6 +314,7 @@ function dayName(day: string) {
         </li>
       </ul>
     </section>
+    </div>
 
     <p v-if="data && !groups.length" class="card empty">No staff set up for attendance here.</p>
 
@@ -575,6 +577,29 @@ function dayName(day: string) {
   }
   to {
     background-position: -200% 0;
+  }
+}
+</style>
+<style scoped>
+.shops {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+/* Desktop: wider page, shops side by side. Kept after the base rules so it wins. */
+@media (min-width: 60rem) {
+  .page {
+    max-width: 80rem;
+    gap: 1rem;
+  }
+  .shops {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr));
+    gap: 1rem 1.25rem;
+    align-items: start;
+  }
+  .person:hover {
+    background: var(--color-surface-2);
   }
 }
 </style>
